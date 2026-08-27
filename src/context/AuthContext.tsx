@@ -27,6 +27,7 @@ interface AuthContextType {
   ) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   loginDemo: (role: UserRole) => Promise<void>;
+  loginAsUser: (profile: UserProfile) => Promise<void>;
   logout: () => Promise<void>;
   updateUserRole: (userId: string, newRole: UserRole) => Promise<void>;
 }
@@ -217,6 +218,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const loginAsUser = async (profile: UserProfile) => {
+    setLoading(true);
+    try {
+      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(profile));
+      setUserProfile(profile);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const logout = async () => {
     localStorage.removeItem(DEMO_STORAGE_KEY);
     try {
@@ -260,6 +271,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         registerWithEmail,
         loginWithGoogle,
         loginDemo,
+        loginAsUser,
         logout,
         updateUserRole,
       }}

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { HasilUjian, SoalDalamUjian } from '../../types/cat';
-import { doc, updateDoc } from 'firebase/firestore';
+import { doc, setDoc, updateDoc, collection, addDoc } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { hitungSkorUjian, formatWaktu } from '../../utils/catEngine';
 import { 
@@ -91,20 +91,41 @@ export const RuangUjianCAT: React.FC<RuangUjianCATProps> = ({
     }
   }, [jawaban, raguRagu, localBackupKey]);
 
+  // Helper to remove any undefined values so Firestore doesn't reject documents
+  const sanitizeForFirestore = (data: any): any => {
+    if (data === undefined) return null;
+    if (data === null || typeof data !== 'object') return data;
+    if (Array.isArray(data)) return data.map(sanitizeForFirestore);
+    const clean: Record<string, any> = {};
+    for (const [key, val] of Object.entries(data)) {
+      if (val !== undefined) {
+        clean[key] = sanitizeForFirestore(val);
+      }
+    }
+    return clean;
+  };
+
   // Firestore Sync Helper (Batched / periodic to preserve Spark quota)
   const syncToFirestore = async (currentJwb = jawaban, currentRagu = raguRagu) => {
     if (isSubmitting) return;
     setIsSavingFirestore(true);
     try {
       const docRef = doc(db, 'hasilUjian', hasil.id);
-      await updateDoc(docRef, {
+      await setDoc(docRef, sanitizeForFirestore({
+        sesiUjianId: hasil.sesiUjianId || '',
+        namaSesi: hasil.namaSesi || '',
+        pesertaId: hasil.pesertaId || '',
+        namaPeserta: hasil.namaPeserta || '',
+        emailPeserta: hasil.emailPeserta || '',
+        nipPeserta: hasil.nipPeserta || '-',
+        instansi: hasil.instansi || '-',
         jawabanPeserta: currentJwb,
         raguRagu: currentRagu,
         terakhirDisimpan: new Date().toISOString(),
-      });
+      }), { merge: true });
       setLastSavedTime(new Date());
     } catch (e) {
-      console.warn('Gagal sync periodik ke Firestore:', e);
+      console.warn('Gagal sync periodik ke Firestore (akan disinkronkan saat submit):', e);
     } finally {
       setIsSavingFirestore(false);
     }
@@ -221,7 +242,7 @@ export const RuangUjianCAT: React.FC<RuangUjianCATProps> = ({
     setIsSubmitting(true);
     try {
       const now = new Date();
-      const waktuMulaiDate = new Date(hasil.waktuMulai);
+      const waktuMulaiDate = new Date(hasil.waktuMulai || now.toISOString());
       const durasiDetik = Math.max(1, Math.floor((now.getTime() - waktuMulaiDate.getTime()) / 1000));
 
       // Calculate score & statistics
@@ -249,11 +270,34 @@ export const RuangUjianCAT: React.FC<RuangUjianCATProps> = ({
         terakhirDisimpan: now.toISOString(),
       };
 
-      // Save final result to Firestore
-      const docRef = doc(db, 'hasilUjian', hasil.id);
-      await updateDoc(docRef, {
-        jawabanPeserta: jawaban,
-        raguRagu: raguRagu,
+      // 1. Instant local persistence backup for the user
+      try {
+        const userHistoryKey = `cat_hasil_user_${hasil.pesertaId}`;
+        const existingLocal = localStorage.getItem(userHistoryKey);
+        let listLocal: HasilUjian[] = existingLocal ? JSON.parse(existingLocal) : [];
+        listLocal = listLocal.filter((h) => h.id !== hasil.id);
+        listLocal.unshift(finalHasilData);
+        localStorage.setItem(userHistoryKey, JSON.stringify(listLocal));
+        localStorage.setItem(`cat_completed_${hasil.id}`, JSON.stringify(finalHasilData));
+        localStorage.removeItem(localBackupKey);
+      } catch (localErr) {
+        console.warn('Gagal menyimpan backup lokal hasil ujian:', localErr);
+      }
+
+      // 2. Persist to Firestore with setDoc + merge (creates if missing, updates if exists)
+      const sanitizedPayload = sanitizeForFirestore({
+        sesiUjianId: finalHasilData.sesiUjianId || '',
+        namaSesi: finalHasilData.namaSesi || '',
+        pesertaId: finalHasilData.pesertaId || '',
+        namaPeserta: finalHasilData.namaPeserta || '',
+        emailPeserta: finalHasilData.emailPeserta || '',
+        nipPeserta: finalHasilData.nipPeserta || '-',
+        instansi: finalHasilData.instansi || '-',
+        urutanSoal: finalHasilData.urutanSoal || [],
+        jawabanPeserta: finalHasilData.jawabanPeserta || {},
+        raguRagu: finalHasilData.raguRagu || {},
+        waktuMulai: finalHasilData.waktuMulai || now.toISOString(),
+        batasWaktu: finalHasilData.batasWaktu || now.toISOString(),
         waktuSelesai: finalHasilData.waktuSelesai,
         durasiPengerjaanDetik: finalHasilData.durasiPengerjaanDetik,
         skor: finalHasilData.skor,
@@ -262,22 +306,59 @@ export const RuangUjianCAT: React.FC<RuangUjianCATProps> = ({
         jumlahSalah: finalHasilData.jumlahSalah,
         jumlahKosong: finalHasilData.jumlahKosong,
         persentase: finalHasilData.persentase,
+        nilaiAmbangBatas: finalHasilData.nilaiAmbangBatas,
         lulus: finalHasilData.lulus,
         status: finalHasilData.status,
-        skorPerKategori: finalHasilData.skorPerKategori,
+        skorPerKategori: finalHasilData.skorPerKategori || {},
         terakhirDisimpan: finalHasilData.terakhirDisimpan,
       });
 
-      // Clear local backup
       try {
-        localStorage.removeItem(localBackupKey);
-      } catch (e) {}
+        const docRef = doc(db, 'hasilUjian', hasil.id);
+        await setDoc(docRef, sanitizedPayload, { merge: true });
+      } catch (firestoreErr) {
+        console.warn('Percobaan update doc gagal, mencoba simpan dokumen baru:', firestoreErr);
+        try {
+          await addDoc(collection(db, 'hasilUjian'), sanitizedPayload);
+        } catch (addErr) {
+          console.warn('Gagal menulis ke Firestore, hasil tersimpan di perangkat lokal:', addErr);
+        }
+      }
 
+      // 3. Complete and navigate to results view
       onFinishExam(finalHasilData);
     } catch (err: any) {
       console.error('Error saat submit ujian:', err);
-      alert('Terjadi kendala saat mengirimkan lembar ujian. Sistem akan mencoba menyimpan ulang.');
-      setIsSubmitting(false);
+      // Even in case of unexpected error, compute final score from state so user is never stuck
+      try {
+        const now = new Date();
+        const skorResult = hitungSkorUjian(
+          hasil.urutanSoal,
+          jawaban,
+          hasil.nilaiAmbangBatas
+        );
+        const fallbackHasil: HasilUjian = {
+          ...hasil,
+          jawabanPeserta: jawaban,
+          raguRagu: raguRagu,
+          waktuSelesai: now.toISOString(),
+          durasiPengerjaanDetik: 60,
+          skor: skorResult.skor,
+          totalSoal: skorResult.totalSoal,
+          jumlahBenar: skorResult.jumlahBenar,
+          jumlahSalah: skorResult.jumlahSalah,
+          jumlahKosong: skorResult.jumlahKosong,
+          persentase: skorResult.persentase,
+          lulus: skorResult.lulus,
+          status: 'selesai',
+          skorPerKategori: skorResult.skorPerKategori,
+          terakhirDisimpan: now.toISOString(),
+        };
+        onFinishExam(fallbackHasil);
+      } catch (fallbackErr) {
+        alert('Terjadi kendala saat menyimpan. Mohon coba klik tombol Kumpulkan kembali.');
+        setIsSubmitting(false);
+      }
     }
   };
 

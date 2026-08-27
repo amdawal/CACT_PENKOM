@@ -212,3 +212,48 @@ export function exportHasilToCSV(hasilList: HasilUjian[], namaSesi: string) {
   link.click();
   document.body.removeChild(link);
 }
+
+/**
+ * Export data peserta sesi ke format CSV / Excel
+ */
+export function exportPesertaToCSV(pesertaList: any[], namaSesi: string) {
+  const headers = [
+    'No',
+    'Nomor Peserta',
+    'Nama Lengkap',
+    'NIP / NIK',
+    'Email',
+    'Instansi / Satker',
+    'Jabatan / Formasi',
+    'PIN Akses',
+    'Sesi Ujian',
+    'Status Kehadiran'
+  ];
+
+  const rows = pesertaList.map((p, idx) => {
+    return [
+      idx + 1,
+      `"${(p.nomorPeserta || '').replace(/"/g, '""')}"`,
+      `"${(p.nama || '').replace(/"/g, '""')}"`,
+      `"${(p.nip || '-').replace(/"/g, '""')}"`,
+      `"${(p.email || '').replace(/"/g, '""')}"`,
+      `"${(p.instansi || '-').replace(/"/g, '""')}"`,
+      `"${(p.jabatan || '-').replace(/"/g, '""')}"`,
+      `"${(p.pinAkses || '-').replace(/"/g, '""')}"`,
+      `"${(p.namaSesi || namaSesi).replace(/"/g, '""')}"`,
+      `"${(p.statusKehadiran || 'terdaftar').toUpperCase()}"`
+    ].join(',');
+  });
+
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const cleanName = namaSesi.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase();
+  link.setAttribute('href', url);
+  link.setAttribute('download', `daftar_peserta_${cleanName}_${new Date().toISOString().slice(0, 10)}.csv`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+

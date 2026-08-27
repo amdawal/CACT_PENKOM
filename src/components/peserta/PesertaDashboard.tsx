@@ -105,17 +105,30 @@ export const PesertaDashboard: React.FC<PesertaDashboardProps> = ({
           );
           hasilSnap.forEach((d) => hData.push({ ...d.data(), id: d.id } as HasilUjian));
         } catch (err) {
-          // Check local storage backup for this user's attempts
-          const localKey = `cat_hasil_user_${userProfile.id}`;
-          const localSaved = localStorage.getItem(localKey);
-          if (localSaved) {
-            try {
-              hData = JSON.parse(localSaved);
-            } catch (e) {
-              // ignore
+          console.warn('Gagal membaca hasil ujian dari Firestore:', err);
+        }
+
+        // Always check local storage backup for this user's attempts and merge
+        const localKey = `cat_hasil_user_${userProfile.id}`;
+        const localSaved = localStorage.getItem(localKey);
+        if (localSaved) {
+          try {
+            const parsedLocal: HasilUjian[] = JSON.parse(localSaved);
+            if (Array.isArray(parsedLocal)) {
+              parsedLocal.forEach((lh) => {
+                const existingIdx = hData.findIndex((h) => h.id === lh.id);
+                if (existingIdx === -1) {
+                  hData.push(lh);
+                } else if (lh.status === 'selesai' && hData[existingIdx].status !== 'selesai') {
+                  hData[existingIdx] = lh;
+                }
+              });
             }
+          } catch (e) {
+            // ignore
           }
         }
+
         hData.sort((a, b) => new Date(b.waktuMulai).getTime() - new Date(a.waktuMulai).getTime());
         setRiwayatUjian(hData);
       }

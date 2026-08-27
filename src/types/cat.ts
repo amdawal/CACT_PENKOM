@@ -30,6 +30,21 @@ export interface SoalUjian {
   dibuatPada?: string;
 }
 
+export interface PesertaSesi {
+  id: string;
+  sesiUjianId: string;
+  namaSesi?: string;
+  nomorPeserta: string;
+  nama: string;
+  nip?: string;
+  email: string;
+  instansi?: string;
+  jabatan?: string;
+  pinAkses?: string;
+  statusKehadiran?: 'terdaftar' | 'hadir' | 'selesai' | 'tidak_hadir';
+  dibuatPada?: string;
+}
+
 export interface SesiUjian {
   id: string;
   namaSesi: string;
@@ -48,6 +63,8 @@ export interface SesiUjian {
   status: 'draft' | 'aktif' | 'selesai';
   dibuatOleh?: string;
   dibuatPada?: string;
+  kuotaPeserta?: number;
+  totalPesertaTerdaftar?: number;
 }
 
 export interface SoalDalamUjian {

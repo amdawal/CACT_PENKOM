@@ -13,13 +13,14 @@ import {
 } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
-import { SoalUjian, SesiUjian, HasilUjian, UserProfile, StatistikSesi } from '../../types/cat';
+import { SoalUjian, SesiUjian, HasilUjian, UserProfile, StatistikSesi, PesertaSesi } from '../../types/cat';
 import { DEFAULT_SOAL_LIST, DEFAULT_SESI, KATEGORI_LIST } from '../../data/seedData';
-import { exportHasilToCSV, formatWaktu } from '../../utils/catEngine';
+import { exportHasilToCSV, exportPesertaToCSV, formatWaktu } from '../../utils/catEngine';
 import { SoalModal } from './SoalModal';
 import { SesiModal } from './SesiModal';
 import { DetailHasilModal } from './DetailHasilModal';
 import { InjectBankSoalModal } from './InjectBankSoalModal';
+import { InjectPesertaSesiModal } from './InjectPesertaSesiModal';
 import { 
   BookOpen, 
   Calendar, 
@@ -45,11 +46,18 @@ import {
   Building2,
   RefreshCw,
   HelpCircle,
-  Database
+  Database,
+  UserPlus,
+  UserCheck,
+  IdCard,
+  Copy,
+  ExternalLink,
+  LogIn,
+  Filter
 } from 'lucide-react';
 
 export const AdminDashboard: React.FC = () => {
-  const { userProfile } = useAuth();
+  const { userProfile, loginAsUser } = useAuth();
   
   const [activeTab, setActiveTab] = useState<'bankSoal' | 'sesi' | 'laporan' | 'peserta'>('bankSoal');
 
@@ -58,6 +66,7 @@ export const AdminDashboard: React.FC = () => {
   const [sesiList, setSesiList] = useState<SesiUjian[]>([]);
   const [hasilList, setHasilList] = useState<HasilUjian[]>([]);
   const [penggunaList, setPenggunaList] = useState<UserProfile[]>([]);
+  const [pesertaSesiList, setPesertaSesiList] = useState<PesertaSesi[]>([]);
   
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
@@ -67,6 +76,11 @@ export const AdminDashboard: React.FC = () => {
   const [filterKategori, setFilterKategori] = useState('Semua');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSesiId, setSelectedSesiId] = useState<string>('all');
+  
+  // Peserta Tab Filters
+  const [pesertaSubTab, setPesertaSubTab] = useState<'sesi' | 'global'>('sesi');
+  const [filterPesertaSesiId, setFilterPesertaSesiId] = useState<string>('all');
+  const [searchPesertaQuery, setSearchPesertaQuery] = useState<string>('');
 
   // Modals state
   const [isSoalModalOpen, setIsSoalModalOpen] = useState(false);
@@ -77,6 +91,8 @@ export const AdminDashboard: React.FC = () => {
 
   const [selectedHasilForDetail, setSelectedHasilForDetail] = useState<HasilUjian | null>(null);
   const [isInjectModalOpen, setIsInjectModalOpen] = useState(false);
+  const [isInjectPesertaModalOpen, setIsInjectPesertaModalOpen] = useState(false);
+  const [injectPesertaTargetSesiId, setInjectPesertaTargetSesiId] = useState<string>('');
 
   const showToast = (text: string, type: 'success' | 'info' | 'error' = 'success') => {
     setToastMsg({ text, type });
@@ -115,6 +131,12 @@ export const AdminDashboard: React.FC = () => {
       userSnap.forEach((d) => uData.push({ ...d.data(), id: d.id } as UserProfile));
       setPenggunaList(uData);
 
+      // 5. Fetch Peserta Sesi
+      const pesertaSnap = await getDocs(collection(db, 'pesertaSesi'));
+      const pData: PesertaSesi[] = [];
+      pesertaSnap.forEach((d) => pData.push({ ...d.data(), id: d.id } as PesertaSesi));
+      setPesertaSesiList(pData);
+
     } catch (err) {
       console.error('Error loading admin data from Firestore:', err);
     } finally {
@@ -125,6 +147,130 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => {
     loadAllData();
   }, []);
+
+  // Execute participant injection from modal
+  const handleExecuteInjectPeserta = async (
+    targetSesiId: string,
+    pesertaList: Omit<PesertaSesi, 'id' | 'dibuatPada'>[],
+    mode: 'append' | 'replace',
+    syncUserAccounts: boolean
+  ) => {
+    setActionLoading(true);
+    try {
+      if (mode === 'replace') {
+        // Delete previous peserta for this session
+        const currentSnap = await getDocs(
+          query(collection(db, 'pesertaSesi'), where('sesiUjianId', '==', targetSesiId))
+        );
+        for (const d of currentSnap.docs) {
+          try {
+            await deleteDoc(doc(db, 'pesertaSesi', d.id));
+          } catch (delErr) {
+            console.warn('Gagal menghapus peserta lama:', delErr);
+          }
+        }
+      }
+
+      const now = new Date().toISOString();
+
+      // Write each candidate
+      for (const p of pesertaList) {
+        try {
+          const pesertaRef = await addDoc(collection(db, 'pesertaSesi'), {
+            ...p,
+            dibuatPada: now,
+          });
+
+          // Sync user accounts in 'pengguna' collection if requested
+          if (syncUserAccounts && p.email) {
+            const cleanId = `peserta_${p.nomorPeserta.replace(/[^a-zA-Z0-9]/g, '_')}`;
+            await setDoc(doc(db, 'pengguna', cleanId), {
+              id: cleanId,
+              nama: p.nama,
+              email: p.email,
+              nip: p.nip || '-',
+              nomorPeserta: p.nomorPeserta,
+              instansi: p.instansi || '-',
+              jabatan: p.jabatan || '-',
+              role: 'peserta',
+              dibuatPada: now,
+            }, { merge: true });
+          }
+        } catch (addErr) {
+          console.warn('Gagal menulis peserta ke Firestore:', addErr);
+        }
+      }
+
+      // Update totalPesertaTerdaftar in session document
+      try {
+        const totalCount = mode === 'replace'
+          ? pesertaList.length
+          : pesertaSesiList.filter((ps) => ps.sesiUjianId === targetSesiId).length + pesertaList.length;
+
+        await updateDoc(doc(db, 'sesiUjian', targetSesiId), {
+          totalPesertaTerdaftar: totalCount,
+        });
+      } catch (updErr) {
+        console.warn('Gagal mengupdate kuota sesi:', updErr);
+      }
+
+      await loadAllData();
+      showToast(`Injeksi peserta berhasil! ${pesertaList.length} peserta telah didaftarkan ke sesi.`, 'success');
+    } catch (err: any) {
+      console.error('Error executing peserta injection:', err);
+      showToast(err.message || 'Terjadi kendala saat menginjek data peserta.', 'error');
+      throw err;
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Delete individual peserta from session
+  const handleDeletePesertaSesi = async (pesertaId: string) => {
+    if (!confirm('Yakin ingin menghapus peserta ini dari daftar sesi ujian?')) return;
+    try {
+      await deleteDoc(doc(db, 'pesertaSesi', pesertaId));
+      showToast('Peserta berhasil dihapus dari sesi.', 'info');
+      await loadAllData();
+    } catch (err: any) {
+      showToast(err.message || 'Gagal menghapus peserta.', 'error');
+    }
+  };
+
+  // Clear all peserta for a session
+  const handleClearAllPesertaSesi = async (sesiId: string) => {
+    const sesi = sesiList.find((s) => s.id === sesiId);
+    if (!confirm(`Hapus seluruh daftar peserta pada sesi "${sesi?.namaSesi || 'Ujian'}"? Tindakan ini tidak dapat dibatalkan.`)) return;
+
+    try {
+      const snap = await getDocs(query(collection(db, 'pesertaSesi'), where('sesiUjianId', '==', sesiId)));
+      for (const d of snap.docs) {
+        await deleteDoc(doc(db, 'pesertaSesi', d.id));
+      }
+      showToast(`Seluruh peserta pada sesi telah dibersihkan.`, 'info');
+      await loadAllData();
+    } catch (err: any) {
+      showToast(err.message || 'Gagal membersihkan peserta sesi.', 'error');
+    }
+  };
+
+  // Simulate login as candidate
+  const handleSimulateLoginAsPeserta = async (p: PesertaSesi) => {
+    const simProfile: UserProfile = {
+      id: `sim_${p.nomorPeserta.replace(/[^a-zA-Z0-9]/g, '_')}`,
+      nama: p.nama,
+      email: p.email,
+      nip: p.nip || '-',
+      nomorPeserta: p.nomorPeserta,
+      instansi: p.instansi || '-',
+      jabatan: p.jabatan || '-',
+      role: 'peserta',
+      dibuatPada: new Date().toISOString(),
+    };
+
+    await loginAsUser(simProfile);
+    showToast(`Beralih simulasi login sebagai ${p.nama} (${p.nomorPeserta})`, 'success');
+  };
 
   // Execute question injection from modal
   const handleExecuteInject = async (
@@ -369,13 +515,26 @@ export const AdminDashboard: React.FC = () => {
               </button>
 
               <button
+                id="btn-open-inject-peserta-top"
+                onClick={() => {
+                  setInjectPesertaTargetSesiId(selectedSesiId !== 'all' ? selectedSesiId : (sesiList[0]?.id || ''));
+                  setIsInjectPesertaModalOpen(true);
+                }}
+                disabled={actionLoading || sesiList.length === 0}
+                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Injek Data Peserta</span>
+              </button>
+
+              <button
                 id="btn-open-inject-modal"
                 onClick={() => setIsInjectModalOpen(true)}
                 disabled={actionLoading}
                 className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-200" />
-                <span>Injek File Excel</span>
+                <span>Injek File Excel Soal</span>
               </button>
 
               <button
@@ -384,7 +543,7 @@ export const AdminDashboard: React.FC = () => {
                   setEditingSoal(null);
                   setIsSoalModalOpen(true);
                 }}
-                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
               >
                 <Plus className="w-4 h-4" />
                 <span>Tambah Soal</span>
@@ -426,10 +585,10 @@ export const AdminDashboard: React.FC = () => {
 
             <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-xl shadow-xs">
               <span className="text-xs text-slate-500 font-medium flex items-center gap-1.5">
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Peserta Ujian
+                <Users className="w-4 h-4 text-emerald-600" /> Peserta Terdaftar
               </span>
               <span className="text-2xl font-extrabold text-slate-900 mt-1 block">
-                {hasilList.length} <span className="text-xs font-normal text-slate-500">hasil</span>
+                {pesertaSesiList.length} <span className="text-xs font-normal text-slate-500">peserta</span>
               </span>
             </div>
 
@@ -490,7 +649,7 @@ export const AdminDashboard: React.FC = () => {
                   : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
               }`}
             >
-              <Users className="w-4 h-4" /> Daftar Pengguna & Akun ({penggunaList.length})
+              <Users className="w-4 h-4" /> Data Peserta & Akun ({pesertaSesiList.length})
             </button>
           </div>
 
@@ -837,20 +996,51 @@ export const AdminDashboard: React.FC = () => {
                       </div>
 
                       {/* Footer Info */}
-                      <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-                        <span className="text-slate-500 font-medium">
-                          Peserta Mengerjakan: <strong className="text-slate-900">{pesertaCount} orang</strong>
-                        </span>
+                      <div className="mt-4 pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-500 font-medium">
+                            Terdaftar: <strong className="text-indigo-700 font-mono font-bold">{pesertaSesiList.filter((p) => p.sesiUjianId === sesi.id).length} org</strong>
+                          </span>
+                          <span className="text-slate-300">•</span>
+                          <span className="text-slate-500 font-medium">
+                            Mengerjakan: <strong className="text-slate-900 font-mono">{pesertaCount} org</strong>
+                          </span>
+                        </div>
 
-                        <button
-                          onClick={() => {
-                            setSelectedSesiId(sesi.id);
-                            setActiveTab('laporan');
-                          }}
-                          className="text-indigo-600 hover:text-indigo-700 font-semibold flex items-center gap-1 transition"
-                        >
-                          <Eye className="w-3.5 h-3.5" /> Lihat Hasil Rekap
-                        </button>
+                        <div className="flex items-center space-x-2">
+                          <button
+                            onClick={() => {
+                              setInjectPesertaTargetSesiId(sesi.id);
+                              setIsInjectPesertaModalOpen(true);
+                            }}
+                            className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-bold transition flex items-center gap-1 border border-indigo-200"
+                            title="Injek data peserta ke sesi ini"
+                          >
+                            <UserPlus className="w-3.5 h-3.5" /> Injek Peserta
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              setFilterPesertaSesiId(sesi.id);
+                              setPesertaSubTab('sesi');
+                              setActiveTab('peserta');
+                            }}
+                            className="px-2.5 py-1 bg-slate-50 hover:bg-slate-100 text-slate-700 rounded-lg text-xs font-semibold transition border border-slate-200 flex items-center gap-1"
+                            title="Lihat daftar peserta pada sesi ini"
+                          >
+                            <Users className="w-3.5 h-3.5 text-slate-500" /> Peserta ({pesertaSesiList.filter((p) => p.sesiUjianId === sesi.id).length})
+                          </button>
+
+                          <button
+                            onClick={() => {
+                              setSelectedSesiId(sesi.id);
+                              setActiveTab('laporan');
+                            }}
+                            className="text-indigo-600 hover:text-indigo-700 font-semibold flex items-center gap-1 transition px-1"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> Rekap
+                          </button>
+                        </div>
                       </div>
 
                     </div>
@@ -1105,71 +1295,337 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 4: DAFTAR PENGGUNA & AKUN */}
+        {/* TAB 4: DAFTAR PESERTA & AKUN */}
         {activeTab === 'peserta' && (
           <div className="space-y-4">
             
-            <div className="flex items-center justify-between">
+            {/* Header & Sub-Tab Switch */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="text-base font-bold text-slate-900">Daftar Akun Pegawai & Administrator</h3>
+                <h3 className="text-base font-bold text-slate-900">Manajemen Data Peserta & Akun</h3>
                 <p className="text-xs text-slate-500">
-                  Data pengguna yang terdaftar pada sistem CAT instansi.
+                  Kelola rombongan peserta yang terdaftar per sesi ujian atau lihat seluruh akun pengguna sistem.
                 </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPesertaSubTab('sesi')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+                    pesertaSubTab === 'sesi'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Peserta per Sesi ({pesertaSesiList.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPesertaSubTab('global')}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${
+                    pesertaSubTab === 'global'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Building2 className="w-3.5 h-3.5" />
+                  <span>Semua Akun Pengguna ({penggunaList.length})</span>
+                </button>
               </div>
             </div>
 
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
-              {penggunaList.length === 0 ? (
-                <div className="p-12 text-center text-slate-500 text-xs">
-                  Belum ada profil pengguna tersimpan.
+            {/* SUB-VIEW 1: PESERTA PER SESI */}
+            {pesertaSubTab === 'sesi' && (() => {
+              // Filter logic for Peserta Sesi
+              const filteredPesertaSesi = pesertaSesiList.filter((p) => {
+                const matchSesi = filterPesertaSesiId === 'all' || p.sesiUjianId === filterPesertaSesiId;
+                const q = searchPesertaQuery.toLowerCase();
+                const matchQuery = !searchPesertaQuery || 
+                  p.nama.toLowerCase().includes(q) ||
+                  (p.nip && p.nip.toLowerCase().includes(q)) ||
+                  p.nomorPeserta.toLowerCase().includes(q) ||
+                  p.email.toLowerCase().includes(q) ||
+                  (p.instansi && p.instansi.toLowerCase().includes(q)) ||
+                  (p.jabatan && p.jabatan.toLowerCase().includes(q));
+                return matchSesi && matchQuery;
+              });
+
+              const currentSesiObj = sesiList.find((s) => s.id === filterPesertaSesiId);
+
+              return (
+                <div className="space-y-4">
+                  {/* Action & Filter Bar */}
+                  <div className="bg-white border border-slate-200 p-4 rounded-xl flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-xs">
+                    
+                    {/* Left: Filter Sesi & Search */}
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <div className="flex items-center space-x-2">
+                        <span className="text-xs text-slate-500 font-semibold flex items-center gap-1">
+                          <Filter className="w-3.5 h-3.5 text-indigo-600" /> Sesi:
+                        </span>
+                        <select
+                          value={filterPesertaSesiId}
+                          onChange={(e) => setFilterPesertaSesiId(e.target.value)}
+                          className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-[260px]"
+                        >
+                          <option value="all">Semua Sesi Ujian ({pesertaSesiList.length} Peserta)</option>
+                          {sesiList.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.namaSesi} ({pesertaSesiList.filter((p) => p.sesiUjianId === s.id).length} Peserta)
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                        <input
+                          type="text"
+                          placeholder="Cari nama, NIP, no peserta..."
+                          value={searchPesertaQuery}
+                          onChange={(e) => setSearchPesertaQuery(e.target.value)}
+                          className="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 w-56 sm:w-64"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Right: Actions */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        id="btn-inject-peserta-tab"
+                        onClick={() => {
+                          setInjectPesertaTargetSesiId(filterPesertaSesiId !== 'all' ? filterPesertaSesiId : (sesiList[0]?.id || ''));
+                          setIsInjectPesertaModalOpen(true);
+                        }}
+                        disabled={actionLoading || sesiList.length === 0}
+                        className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs transition"
+                      >
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Injek Peserta Baru</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => exportPesertaToCSV(filteredPesertaSesi, currentSesiObj?.namaSesi || 'Semua_Sesi')}
+                        disabled={filteredPesertaSesi.length === 0}
+                        className="px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition border border-slate-200 shadow-xs disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Ekspor Excel / CSV</span>
+                      </button>
+
+                      {filterPesertaSesiId !== 'all' && filteredPesertaSesi.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleClearAllPesertaSesi(filterPesertaSesiId)}
+                          className="px-3 py-2 bg-white hover:bg-rose-50 text-rose-700 rounded-lg text-xs font-semibold flex items-center gap-1 transition border border-rose-200"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                          <span>Bersihkan Sesi</span>
+                        </button>
+                      )}
+                    </div>
+
+                  </div>
+
+                  {/* Peserta Sesi Table */}
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+                    {filteredPesertaSesi.length === 0 ? (
+                      <div className="p-12 text-center text-slate-500 text-xs">
+                        <Users className="w-10 h-10 text-slate-300 mx-auto mb-2" />
+                        <p className="font-bold text-slate-800">Belum Ada Data Peserta Terinjeksi</p>
+                        <p className="text-slate-400 mt-1 max-w-sm mx-auto">
+                          Gunakan tombol "Injek Peserta Baru" untuk mengunggah file Excel, memilih paket simulasi instansi, atau memasukkan data peserta.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInjectPesertaTargetSesiId(filterPesertaSesiId !== 'all' ? filterPesertaSesiId : (sesiList[0]?.id || ''));
+                            setIsInjectPesertaModalOpen(true);
+                          }}
+                          className="mt-4 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
+                        >
+                          <UserPlus className="w-4 h-4" /> Injek Peserta Sekarang
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider font-semibold border-b border-slate-200">
+                            <tr>
+                              <th className="py-3 px-3.5">No</th>
+                              <th className="py-3 px-3.5">No. Peserta</th>
+                              <th className="py-3 px-3.5">Nama Lengkap & NIP</th>
+                              <th className="py-3 px-3.5">Sesi Ujian</th>
+                              <th className="py-3 px-3.5">Instansi & Jabatan</th>
+                              <th className="py-3 px-3.5 text-center">PIN Akses</th>
+                              <th className="py-3 px-3.5 text-center">Status Ujian</th>
+                              <th className="py-3 px-3.5 text-right">Aksi</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 text-slate-800 font-medium">
+                            {filteredPesertaSesi.map((p, idx) => {
+                              // Check if participant has taken or is taking exam
+                              const candidateHasil = hasilList.find(
+                                (h) => (h.pesertaId === p.email || h.emailPeserta === p.email || (p.nip && h.nipPeserta === p.nip)) && h.sesiUjianId === p.sesiUjianId
+                              );
+
+                              return (
+                                <tr key={p.id} className="hover:bg-slate-50/80 transition">
+                                  <td className="py-3 px-3.5 text-slate-400 font-mono text-[11px]">
+                                    {idx + 1}
+                                  </td>
+                                  <td className="py-3 px-3.5">
+                                    <span className="px-2 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded font-mono font-bold text-[11px]">
+                                      {p.nomorPeserta}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-3.5">
+                                    <div className="font-bold text-slate-900">{p.nama}</div>
+                                    <div className="text-[10px] text-slate-500 font-mono">
+                                      {p.nip ? `NIP: ${p.nip}` : p.email}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3.5">
+                                    <span className="px-2 py-0.5 bg-slate-100 text-slate-700 rounded text-[11px] font-semibold border border-slate-200">
+                                      {p.namaSesi || sesiList.find((s) => s.id === p.sesiUjianId)?.namaSesi || 'Sesi Ujian'}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-3.5">
+                                    <div className="text-slate-800 font-medium">{p.instansi || '-'}</div>
+                                    <div className="text-[10px] text-indigo-600 font-semibold">{p.jabatan || '-'}</div>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-center">
+                                    <div className="inline-flex items-center gap-1 bg-amber-50 text-amber-900 border border-amber-200 px-2 py-0.5 rounded font-mono font-bold text-xs">
+                                      <span>{p.pinAkses || '-'}</span>
+                                      {p.pinAkses && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            navigator.clipboard.writeText(`No. Peserta: ${p.nomorPeserta} | PIN: ${p.pinAkses}`);
+                                            showToast(`Kredensial ${p.nama} disalin ke clipboard!`, 'info');
+                                          }}
+                                          className="text-amber-700 hover:text-amber-900 transition ml-0.5"
+                                          title="Salin No. Peserta & PIN"
+                                        >
+                                          <Copy className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3.5 text-center">
+                                    {candidateHasil ? (
+                                      candidateHasil.status === 'selesai' || candidateHasil.status === 'timeout' ? (
+                                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
+                                          candidateHasil.lulus
+                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                            : 'bg-rose-50 text-rose-700 border-rose-200'
+                                        }`}>
+                                          <CheckCircle2 className="w-3 h-3" /> Skor: {candidateHasil.skor} ({candidateHasil.lulus ? 'LULUS' : 'GAGAL'})
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded text-[10px] font-bold">
+                                          <Clock className="w-3 h-3 text-blue-600" /> Sedang Ujian
+                                        </span>
+                                      )
+                                    ) : (
+                                      <span className="px-2 py-0.5 bg-slate-100 text-slate-600 rounded text-[10px] font-semibold border border-slate-200">
+                                        Belum Memulai
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right">
+                                    <div className="flex items-center justify-end space-x-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSimulateLoginAsPeserta(p)}
+                                        className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded text-[11px] font-bold transition flex items-center gap-1 border border-indigo-200"
+                                        title="Simulasi login sebagai peserta ini untuk mencoba lembar ujian"
+                                      >
+                                        <LogIn className="w-3 h-3" /> Simulasi
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeletePesertaSesi(p.id)}
+                                        className="p-1 text-slate-400 hover:text-rose-600 hover:bg-slate-100 rounded transition"
+                                        title="Hapus peserta dari sesi"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider font-semibold border-b border-slate-200">
-                      <tr>
-                        <th className="py-3 px-4">Nama Lengkap</th>
-                        <th className="py-3 px-4">Alamat Email</th>
-                        <th className="py-3 px-4">NIP / Identitas</th>
-                        <th className="py-3 px-4">Instansi</th>
-                        <th className="py-3 px-4">Peran (Role)</th>
-                        <th className="py-3 px-4 text-right">Terdaftar Pada</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-slate-800 font-medium">
-                      {penggunaList.map((user) => (
-                        <tr key={user.id} className="hover:bg-slate-50/80 transition">
-                          <td className="py-3 px-4 font-bold text-slate-900">
-                            {user.nama}
-                          </td>
-                          <td className="py-3 px-4 text-slate-700">
-                            {user.email}
-                          </td>
-                          <td className="py-3 px-4 font-mono text-slate-600">
-                            {user.nip || '-'}
-                          </td>
-                          <td className="py-3 px-4 text-slate-600">
-                            {user.instansi || '-'}
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
-                              user.role === 'admin'
-                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                : 'bg-slate-100 text-slate-700 border-slate-200'
-                            }`}>
-                              {user.role === 'admin' ? 'ADMIN' : 'PESERTA'}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 text-right text-slate-500 font-mono text-[11px]">
-                            {user.dibuatPada ? new Date(user.dibuatPada).toLocaleDateString('id-ID') : '-'}
-                          </td>
+              );
+            })()}
+
+            {/* SUB-VIEW 2: SEMUA AKUN PENGGUNA GLOBAL */}
+            {pesertaSubTab === 'global' && (
+              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+                {penggunaList.length === 0 ? (
+                  <div className="p-12 text-center text-slate-500 text-xs">
+                    Belum ada profil pengguna tersimpan.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600 uppercase tracking-wider font-semibold border-b border-slate-200">
+                        <tr>
+                          <th className="py-3 px-4">Nama Lengkap</th>
+                          <th className="py-3 px-4">Alamat Email</th>
+                          <th className="py-3 px-4">NIP / Identitas</th>
+                          <th className="py-3 px-4">Instansi</th>
+                          <th className="py-3 px-4">Peran (Role)</th>
+                          <th className="py-3 px-4 text-right">Terdaftar Pada</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-slate-800 font-medium">
+                        {penggunaList.map((user) => (
+                          <tr key={user.id} className="hover:bg-slate-50/80 transition">
+                            <td className="py-3 px-4 font-bold text-slate-900">
+                              {user.nama}
+                            </td>
+                            <td className="py-3 px-4 text-slate-700">
+                              {user.email}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-slate-600">
+                              {user.nip || '-'}
+                            </td>
+                            <td className="py-3 px-4 text-slate-600">
+                              {user.instansi || '-'}
+                            </td>
+                            <td className="py-3 px-4">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border ${
+                                user.role === 'admin'
+                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                  : 'bg-slate-100 text-slate-700 border-slate-200'
+                              }`}>
+                                {user.role === 'admin' ? 'ADMIN' : 'PESERTA'}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4 text-right text-slate-500 font-mono text-[11px]">
+                              {user.dibuatPada ? new Date(user.dibuatPada).toLocaleDateString('id-ID') : '-'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
 
           </div>
         )}
@@ -1210,6 +1666,15 @@ export const AdminDashboard: React.FC = () => {
         onInjectSuccess={(msg) => showToast(msg, 'success')}
         currentSoalCount={soalList.length}
         onExecuteInject={handleExecuteInject}
+      />
+
+      <InjectPesertaSesiModal
+        isOpen={isInjectPesertaModalOpen}
+        onClose={() => setIsInjectPesertaModalOpen(false)}
+        sesiList={sesiList}
+        defaultSelectedSesiId={injectPesertaTargetSesiId}
+        onInjectSuccess={(msg) => showToast(msg, 'success')}
+        onExecuteInject={handleExecuteInjectPeserta}
       />
 
     </div>
