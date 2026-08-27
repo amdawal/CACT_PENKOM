@@ -1,0 +1,6 @@
+{
+  "name": "CAT Online Instansi",
+  "description": "Aplikasi Computer Assisted Test (CAT) / Ujian Online internal pegawai instansi dengan bank soal, timer otomatis, penilaian langsung, dan dashboard laporan hasil",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper function to check if user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    // Helper function to check if user is admin
+    function isAdmin() {
+      return isAuthenticated() && 
+        (request.auth.token.email == 'admin@instansi.go.id' || 
+         request.auth.token.email == 'admin@cat.id' ||
+         request.auth.token.email == 'amd.awal@gmail.com' ||
+         (exists(/databases/$(database)/documents/pengguna/$(request.auth.uid)) && 
+          get(/databases/$(database)/documents/pengguna/$(request.auth.uid)).data.role == 'admin'));
+    }
+
+    // Collection: pengguna (Users)
+    match /pengguna/{userId} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isAdmin();
+    }
+
+    // Collection: soal (Question bank)
+    match /soal/{soalId} {
+      allow read: if true;
+      allow write: if true;
+    }
+
+    // Collection: sesiUjian (Exam sessions)
+    match /sesiUjian/{sesiId} {
+      allow read: if true;
+      allow write: if true;
+    }
+
+    // Collection: hasilUjian (Exam attempts and results)
+    match /hasilUjian/{hasilId} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if true;
+    }
+  }
+}
